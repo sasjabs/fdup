@@ -231,6 +231,21 @@ class TestHuacScatterplot:
         finally:
             plt.close(fig)
 
+    def test_stats_box_distinguishes_fit_and_equality_rmse(self):
+        table = _huac_table()
+        table["coarse_upstream_area"] = 10 * table["fine_max_upstream_area"]
+        table["relative_upstream_area_error"] = 9.0
+        fig, ax = huac_scatterplot(table, output=None)
+        try:
+            stats_box, = ax.texts
+            assert stats_box.get_text().splitlines() == [
+                "R² = 1.000",
+                r"$\mathrm{RMSE}_{\mathrm{fit}}$ = 0.000",
+                r"$\mathrm{RMSE}_{\mathrm{eq}}$ = 1.000",
+            ]
+        finally:
+            plt.close(fig)
+
     def test_equality_line_is_drawn_with_stats_disabled(self):
         fig, ax = huac_scatterplot(_huac_table(), stats=False, output=None)
         try:
