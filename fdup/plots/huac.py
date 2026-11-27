@@ -221,7 +221,7 @@ def _add_fit_line(
 ) -> None:
     x_line = np.array([lo, hi], dtype=np.float64)
     y_line = 10.0 ** (slope * np.log10(x_line) + intercept)
-    ax.plot(x_line, y_line, color="black", linestyle="--", linewidth=0.6, zorder=3)
+    ax.plot(x_line, y_line, color="black", linestyle=":", linewidth=0.6, zorder=3.5)
 
 
 def _add_error_colorbar(
@@ -390,6 +390,16 @@ def huac_scatterplot(
                 edgecolors="none",
                 zorder=2,
             )
+
+        ax.plot(
+            [lo, hi],
+            [lo, hi],
+            color=RC["grid.color"],
+            linestyle=RC["grid.linestyle"],
+            linewidth=RC["grid.linewidth"],
+            alpha=RC["grid.alpha"],
+            zorder=3,
+        )
 
         if fit is not None:
             slope, intercept, r2, rmse = fit
