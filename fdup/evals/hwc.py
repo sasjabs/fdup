@@ -146,9 +146,7 @@ def _swap_prps(rows, cols, a, b):
 
 
 @njit(cache=True)
-def _sift_prp_down(acc, rows, cols, stop):
-    # Rank 0 is reserved for the maximum pixel. The heap starts at index 1.
-    parent = 1
+def _sift_prp_down(acc, rows, cols, parent, stop):
     child = parent * 2
     while child < stop:
         sibling = child + 1
@@ -164,12 +162,14 @@ def _sift_prp_down(acc, rows, cols, stop):
 
 @njit(parallel=True, cache=True)
 def _select_prps_batch(flowdir, acc, has_nodata, nodata, cells, eval_cids,
-                       kx, ky, off_r, off_c, n_prps):
-    """Find the native-dtype maximum and the highest ranked outflow pixels."""
-    count = np.zeros(len(eval_cids), dtype=np.int32)
-    rows = np.empty((len(eval_cids), n_prps), dtype=np.int64)
-    cols = np.empty_like(rows)
+                       kx, ky, off_r, off_c):
+    """Find the maximum-accumulation pixel and every eligible outflow pixel."""
     height, width = flowdir.shape
+    max_pixels = min(kx, width - off_c) * min(ky, height - off_r)
+    capacity = min(1 + 2 * (kx + ky), max_pixels)
+    count = np.zeros(len(eval_cids), dtype=np.int32)
+    rows = np.empty((len(eval_cids), capacity), dtype=np.int64)
+    cols = np.empty_like(rows)
     for m in prange(len(eval_cids)):
         cid = eval_cids[m]
         r0 = off_r + cells[cid, 0] * ky
@@ -191,42 +191,30 @@ def _select_prps_batch(flowdir, acc, has_nodata, nodata, cells, eval_cids,
         selected_r, selected_c = rows[m], cols[m]
         selected_r[0], selected_c[0] = best_r, best_c
         used = 1
-        if n_prps > 1:
-            # Keep only the best border pixels in a bounded min-heap. It lives
-            # in the output rows, so workers need no per-cell scratch arrays.
-            for row in range(r0, r_stop):
-                col = c0
-                while col < c_stop:
-                    code = flowdir[row, col]
-                    if code <= 128 and DECODE_VALID[code] and (row != best_r or col != best_c):
-                        nr = row + DECODE_DR[code]
-                        nc = col + DECODE_DC[code]
-                        value = acc[row, col]
-                        if ((nr < r0 or nr >= r1 or nc < c0 or nc >= c1)
-                                and np.isfinite(value) and (not has_nodata or value != nodata)):
-                            if used < n_prps:
-                                selected_r[used], selected_c[used] = row, col
-                                child = used
-                                used += 1
-                                while child > 1:
-                                    parent = child // 2
-                                    if not _weaker_prp(acc, selected_r[child], selected_c[child],
-                                                       selected_r[parent], selected_c[parent]):
-                                        break
-                                    _swap_prps(selected_r, selected_c, child, parent)
-                                    child = parent
-                            elif _weaker_prp(acc, selected_r[1], selected_c[1], row, col):
-                                selected_r[1], selected_c[1] = row, col
-                                _sift_prp_down(acc, selected_r, selected_c, used)
-                    # For interior rows, jump from the left to the original
-                    # right edge. A clipped edge introduces no new outflows.
-                    if col == c0 and r0 < row < r1 - 1 and c1 - c0 > 1:
-                        col = c1 - 1
-                    else:
-                        col += 1
-            for end in range(used - 1, 1, -1):
-                _swap_prps(selected_r, selected_c, 1, end)
-                _sift_prp_down(acc, selected_r, selected_c, end)
+        for row in range(r0, r_stop):
+            col = c0
+            while col < c_stop:
+                code = flowdir[row, col]
+                if code <= 128 and DECODE_VALID[code] and (row != best_r or col != best_c):
+                    nr = row + DECODE_DR[code]
+                    nc = col + DECODE_DC[code]
+                    value = acc[row, col]
+                    if ((nr < r0 or nr >= r1 or nc < c0 or nc >= c1)
+                            and np.isfinite(value) and (not has_nodata or value != nodata)):
+                        selected_r[used], selected_c[used] = row, col
+                        used += 1
+                # Interior rows only visit the original left and right edges.
+                if col == c0 and r0 < row < r1 - 1 and c1 - c0 > 1:
+                    col = c1 - 1
+                else:
+                    col += 1
+
+        # Sort the outflow pixels in place. Index 0 holds the maximum pixel.
+        for parent in range((used - 1) // 2, 0, -1):
+            _sift_prp_down(acc, selected_r, selected_c, parent, used)
+        for end in range(used - 1, 1, -1):
+            _swap_prps(selected_r, selected_c, 1, end)
+            _sift_prp_down(acc, selected_r, selected_c, 1, end)
         count[m] = used
     return count, rows, cols
 
@@ -275,22 +263,13 @@ def _similarity(weight, weight_unit, coarse_area, fine_area):
     return min((intersection * intersection) / denom, 1.0)
 
 
-@njit(inline="always")
-def _query_stop(first_pass, count, similarity, threshold):
-    if first_pass:
-        return min(1, count)
-    if similarity <= threshold:
-        return count
-    return 0
-
-
 @njit(cache=True)
-def _score_queries(bit, before, m, start, stop, coarse_area, coarse_weight, fine_area,
-                   fine_weights, left, right, weight_unit, threshold, best_rank, best_similarity):
-    for j in range(start, stop):
+def _score_queries(bit, before, m, count, coarse_area, coarse_weight, fine_area,
+                   fine_weights, left, right, weight_unit, best_rank, best_similarity):
+    for j in range(count):
         weight = _bit_range(bit, left[m, j], right[m, j])
         if before.size:
-            weight -= before[j - start]
+            weight -= before[j]
         if (coarse_weight > 0 and coarse_area > 0.0 and weight == coarse_weight
                 and weight == fine_weights[m, j]):
             # Both masks have the same weight as their intersection, and
@@ -302,29 +281,24 @@ def _score_queries(bit, before, m, start, stop, coarse_area, coarse_weight, fine
             score = _similarity(weight, weight_unit, coarse_area, fine_area[m, j])
         if j == 0 or score > best_similarity[m]:
             best_rank[m], best_similarity[m] = j, score
-        if score > threshold:
+        if score == 1.0:
             break
 
 
 @njit(cache=True)
 def _sweep(bit, cells, child_start, offsets, on_cycle, eval_ids, coarse_area,
            positions, weights, kx, ky, off_r, off_c, fine_w, count, fine_area,
-           fine_weights, left, right, weight_unit, threshold, best_rank, best_similarity,
-           first_pass):
+           fine_weights, left, right, weight_unit, best_rank, best_similarity):
     """Query on entrance and exit so subtraction isolates each coarse subtree."""
     before = np.empty(64, dtype=np.int64)
     top = 0
     cid = 0
     entering = True
-    start = 0 if first_pass else 1
     track_coarse_weight = fine_weights.size != 0
     running_weight = np.int64(0)
     while True:
         m = eval_ids[cid]
-        stop = start
-        if m >= 0 and not on_cycle[cid]:
-            stop = _query_stop(first_pass, count[m], best_similarity[m], threshold)
-        n_queries = max(0, stop - start)
+        n_queries = count[m] if m >= 0 and not on_cycle[cid] else 0
         if entering:
             save_coarse_weight = track_coarse_weight and n_queries > 0
             required = top + n_queries + int(save_coarse_weight)
@@ -335,7 +309,7 @@ def _sweep(bit, cells, child_start, offsets, on_cycle, eval_ids, coarse_area,
             if save_coarse_weight:
                 before[top] = running_weight
                 top += 1
-            for j in range(start, stop):
+            for j in range(n_queries):
                 before[top] = _bit_range(bit, left[m, j], right[m, j])
                 top += 1
 
@@ -360,9 +334,9 @@ def _sweep(bit, cells, child_start, offsets, on_cycle, eval_ids, coarse_area,
         if n_queries:
             top -= n_queries
             coarse_weight = running_weight - before[top - 1] if track_coarse_weight else -1
-            _score_queries(bit, before[top:top + n_queries], m, start, stop,
+            _score_queries(bit, before[top:top + n_queries], m, n_queries,
                            coarse_area[cid], coarse_weight, fine_area, fine_weights, left, right, weight_unit,
-                           threshold, best_rank, best_similarity)
+                           best_rank, best_similarity)
             if track_coarse_weight:
                 top -= 1
         if cid == 0:
@@ -382,9 +356,8 @@ def _sweep(bit, cells, child_start, offsets, on_cycle, eval_ids, coarse_area,
         for cid in range(len(cells)):
             m = eval_ids[cid]
             if on_cycle[cid] and m >= 0:
-                stop = _query_stop(first_pass, count[m], best_similarity[m], threshold)
-                _score_queries(bit, before[:0], m, start, stop, coarse_area[0], coarse_weight,
-                               fine_area, fine_weights, left, right, weight_unit, threshold,
+                _score_queries(bit, before[:0], m, count[m], coarse_area[0], coarse_weight,
+                               fine_area, fine_weights, left, right, weight_unit,
                                best_rank, best_similarity)
 
 
@@ -416,8 +389,6 @@ def hwc(
     pour_col: int,
     *,
     upstream_area_threshold: float = 0.0,
-    n_prps: int = 1,
-    similarity_threshold: float = 0.5,
 ) -> tuple[Grid, Grid, Grid, pd.DataFrame]:
     """Compare nested coarse watersheds to their fine-grid representatives.
 
@@ -431,12 +402,12 @@ def hwc(
     geographic grid and squared CRS units for a projected grid. Coarse
     areas count only the portion of each footprint within the fine raster.
 
-    ``n_prps`` bounds the number of potential representative pixels per
-    coarse cell. Evaluate its maximum-accumulation pixel first, then its
-    outflowing perimeter pixels by descending accumulation. Select the
-    first pixel whose similarity exceeds ``similarity_threshold``, or the
-    highest similarity with earlier candidates breaking ties. Area errors
-    are ``(coarse_area - fine_area) / fine_area``.
+    Select the candidate with the highest similarity from the valid
+    maximum-accumulation pixel and all valid outflowing perimeter pixels.
+    The maximum-accumulation pixel ranks first, followed by outflowing
+    candidates by descending accumulation, with raster order breaking
+    accumulation ties. Earlier candidates win similarity ties. Area
+    errors are ``(coarse_area - fine_area) / fine_area``.
     """
     check_type(flowdir_fine, GridType.FlowDir)
     check_type(flowacc_fine, GridType.FlowAcc)
@@ -456,10 +427,6 @@ def hwc(
                          f"shape ({coarse_h}, {coarse_w}) or is not an integer cell.")
     if not upstream_area_threshold >= 0.0:
         raise ValueError("upstream_area_threshold must be nonnegative.")
-    if not isinstance(n_prps, Integral) or isinstance(n_prps, bool) or n_prps < 1:
-        raise ValueError("n_prps must be a positive integer.")
-    if not 0.0 < similarity_threshold < 1.0:
-        raise ValueError("similarity_threshold must be strictly between 0 and 1.")
 
     coarse = flowdir_coarse.array
     fine = flowdir_fine.array
@@ -483,12 +450,10 @@ def hwc(
     if not len(eval_cids) or not offsets[-1]:
         return _empty_result(flowdir_coarse)
 
-    max_pixels = min(kx, fine_w - off_c) * min(ky, fine_h - off_r)
-    capacity = min(int(n_prps), 1 + 2 * (kx + ky), max_pixels)
     has_nodata, nodata = _accumulation_nodata(flowacc_fine)
     count, rows, cols = _select_prps_batch(
         fine, flowacc_fine.array, has_nodata, nodata, cells, eval_cids,
-        kx, ky, off_r, off_c, capacity,
+        kx, ky, off_r, off_c,
     )
     valid = np.flatnonzero(count)
     if not len(valid):
@@ -509,15 +474,10 @@ def hwc(
     weight_unit = coarse_area[0] / _WEIGHT_SCALE if geographic else 1.0
     best_rank = np.zeros(len(eval_cids), dtype=np.int64)
     best_similarity = np.zeros(len(eval_cids), dtype=np.float64)
-    sweep_args = (bit, cells, child_start, offsets, on_cycle, eval_ids, coarse_area,
-                  positions, weights, kx, ky, off_r, off_c, fine_w, count, fine_area,
-                  fine_weights, left, right, weight_unit, float(similarity_threshold),
-                  best_rank, best_similarity)
-    _sweep(*sweep_args, True)
-    if capacity > 1 and np.any((count > 1) & (best_similarity <= similarity_threshold)):
-        bit.fill(0)
-        _sweep(*sweep_args, False)
-    del sweep_args, bit, positions, weights, fine_weights, left, right
+    _sweep(bit, cells, child_start, offsets, on_cycle, eval_ids, coarse_area,
+           positions, weights, kx, ky, off_r, off_c, fine_w, count, fine_area,
+           fine_weights, left, right, weight_unit, best_rank, best_similarity)
+    del bit, positions, weights, fine_weights, left, right
 
     cids = eval_cids[valid]
     chosen = best_rank[valid]
@@ -543,12 +503,12 @@ def hwc(
 def _warmup(dtype: object) -> None:
     """Compile PRP selection for this FlowAcc dtype and shared kernels once."""
     global _AGNOSTIC_WARMED
-    fine = np.array([[1, 0]], dtype=np.uint8)
+    fine = np.array([[16, 0]], dtype=np.uint8)
     acc = np.array([[1, 2]], dtype=dtype)
     cids = np.zeros(1, dtype=np.int64)
     cells = np.array([[0, 0, -1]], dtype=np.int32)
     count, rows, cols = _select_prps_batch(
-        fine, acc, False, acc.dtype.type(0), cells, cids, 2, 1, 0, 0, 1,
+        fine, acc, False, acc.dtype.type(0), cells, cids, 2, 1, 0, 0,
     )
     if not _AGNOSTIC_WARMED:
         row_area = np.ones(1, dtype=np.float64)
@@ -564,6 +524,6 @@ def _warmup(dtype: object) -> None:
         )
         _sweep(np.zeros(timer + 1, dtype=np.int64), cells, child_start, offsets,
                on_cycle, eval_ids, coarse_area, positions, weights,
-               2, 1, 0, 0, 2, count, fine_area, fine_weights, left, right, 1.0, 0.5,
-               np.zeros(1, dtype=np.int64), np.zeros(1, dtype=np.float64), True)
+               2, 1, 0, 0, 2, count, fine_area, fine_weights, left, right, 1.0,
+               np.zeros(1, dtype=np.int64), np.zeros(1, dtype=np.float64))
         _AGNOSTIC_WARMED = True

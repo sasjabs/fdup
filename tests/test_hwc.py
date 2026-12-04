@@ -84,7 +84,7 @@ def _basin_order(flowdir, pour):
                 queue.append(upstream)
 
 
-def _candidates(fine, accumulation, cell, k, offset, n_prps):
+def _candidates(fine, accumulation, cell, k, offset):
     """Select PRPs with a stable full sort over the clipped coarse footprint."""
     kx, ky = k
     row, col = cell
@@ -110,12 +110,12 @@ def _candidates(fine, accumulation, cell, k, offset, n_prps):
             target_r, target_c = r + step[0], c + step[1]
             if not (r0 <= target_r < r1 and c0 <= target_c < c1):
                 points.append((r, c))
-    return points[:n_prps]
+    return points
 
 
 def _mask_reference(
     fine, accumulation, coarse, pour, k, offset, *,
-    n_prps=1, upstream_area_threshold=0.0, similarity_threshold=0.5,
+    upstream_area_threshold=0.0,
 ):
     """Delineate every nested watershed independently using public utilities."""
     grids = tuple(np.full(coarse.shape, np.nan, dtype=np.float32) for _ in range(3))
@@ -129,7 +129,7 @@ def _mask_reference(
         coarse_area = mask_area(coarse_mask)
         if coarse_area < upstream_area_threshold:
             continue
-        candidates = _candidates(fine.array, accumulation, cell, k, offset, n_prps)
+        candidates = _candidates(fine.array, accumulation, cell, k, offset)
         if not candidates:
             continue
 
@@ -141,10 +141,7 @@ def _mask_reference(
             score, _ = compare_watersheds(fine_mask, coarse_mask)
             scores.append(score)
 
-        rank = next(
-            (idx for idx, score in enumerate(scores) if score > similarity_threshold),
-            int(np.argmax(scores)),
-        )
+        rank = int(np.argmax(scores))
         frp_error = (coarse_area - areas[rank]) / areas[rank]
         max_error = (coarse_area - areas[0]) / areas[0]
         for grid, value in zip(grids, (scores[rank], frp_error, max_error)):
@@ -185,16 +182,16 @@ def _check_against_masks(grids, pour, k, offset=(0, 0), **kwargs):
 
 
 @pytest.mark.parametrize(
-    "k, offset, epsg, n_prps, similarity_threshold, cutoff_fraction",
+    "k, offset, epsg, cutoff_fraction",
     [
-        ((4, 4), (0, 0), 3857, 1, 0.5, 0.0),
-        ((4, 4), (0, 0), 4326, 4, 0.85, 0.0),
-        ((4, 2), (1, 2), 3857, 4, 0.2, 0.17),
-        ((4, 2), (1, 2), 4326, 4, 0.7, 0.17),
-        ((1, 3), (2, 1), 4326, 4, 0.35, 0.10),
+        ((4, 4), (0, 0), 3857, 0.0),
+        ((4, 4), (0, 0), 4326, 0.0),
+        ((4, 2), (1, 2), 3857, 0.17),
+        ((4, 2), (1, 2), 4326, 0.17),
+        ((1, 3), (2, 1), 4326, 0.10),
     ],
 )
-def test_hwc_against_independent_masks(k, offset, epsg, n_prps, similarity_threshold, cutoff_fraction):
+def test_hwc_against_independent_masks(k, offset, epsg, cutoff_fraction):
     kx, ky = k
     shape = 3 * ky + offset[0] - 1, 4 * kx + offset[1] - (1 if kx > 1 else 0)
     rng = np.random.default_rng(108)
@@ -214,7 +211,6 @@ def test_hwc_against_independent_masks(k, offset, epsg, n_prps, similarity_thres
     root_area = mask_area(match_grids(fd, disaggregate_mask(delineate_watershed(cd, *pour), k)))
     _check_against_masks(
         (fd, fa, cd), pour, k, offset,
-        n_prps=n_prps, similarity_threshold=similarity_threshold,
         upstream_area_threshold=root_area * cutoff_fraction,
     )
 
@@ -241,7 +237,7 @@ def test_hwc_native_accumulation_dtypes(dtype):
     accumulation[0, :3] = sentinel, lower, higher
     accumulation[1, 1:3] = invalid_direction, higher
     grids = _grids(directions, accumulation, [[0]], (4, 3), nodata=sentinel)
-    _, _, _, table = _check_against_masks(grids, (0, 0), (4, 3), n_prps=4)
+    _, _, _, table = _check_against_masks(grids, (0, 0), (4, 3))
     assert tuple(table.loc[0, ["frp_row", "frp_col", "frp_rank"]]) == (0, 2, 1)
 
 
@@ -254,29 +250,23 @@ def test_hwc_ignores_out_of_range_integer_nodata():
     assert similarity.array[0, 0] == 1.0
 
 
-@pytest.mark.parametrize(
-    "threshold, rank, expected_score",
-    [(0.01, 1, 1 / 16), (0.25, 2, 7 / 16), (7 / 16, 3, 0.5), (0.75, 3, 0.5)],
-)
-def test_hwc_accepts_first_strictly_passing_prp(threshold, rank, expected_score):
+def test_hwc_selects_highest_scoring_prp():
     fine = np.array([[0, 4, 1, 4], [1, 4, 1, 4], [1, 4, 1, 4], [1, 4, 1, 4]], dtype=np.uint8)
     accumulation = np.zeros(fine.shape, dtype=np.int32)
     accumulation[0, 0] = 30
     accumulation[3, 1] = accumulation[3, 3] = 20
     grids = _grids(fine, accumulation, [[0]], (4, 4))
-    sim, _, err_max, table = _check_against_masks(
-        grids, (0, 0), (4, 4), n_prps=4, similarity_threshold=threshold,
-    )
-    assert sim.array[0, 0] == expected_score
+    sim, _, err_max, table = _check_against_masks(grids, (0, 0), (4, 4))
+    assert sim.array[0, 0] == 0.5
     assert err_max.array[0, 0] == 15
-    assert table.loc[0, "frp_rank"] == rank
+    assert tuple(table.loc[0, ["frp_row", "frp_col", "frp_rank"]]) == (3, 3, 3)
 
 
-def test_hwc_fallback_tie_keeps_first_candidate():
+def test_hwc_similarity_tie_keeps_first_candidate():
     fine = np.array([[0, 4], [64, 4]], dtype=np.uint8)
     acc = np.array([[3, 1], [1, 2]], dtype=np.int32)
     grids = _grids(fine, acc, [[0]], (2, 2))
-    sim, _, _, table = _check_against_masks(grids, (0, 0), (2, 2), n_prps=2)
+    sim, _, _, table = _check_against_masks(grids, (0, 0), (2, 2))
     assert sim.array[0, 0] == 0.5
     assert table.loc[0, "frp_rank"] == 1
 
@@ -297,7 +287,7 @@ def test_hwc_fine_and_coarse_cycles(n_cycle_prps, pour):
     for point in cycle[:n_cycle_prps]:
         acc[point] = 2.0
     grids = _grids(fine, acc, coarse, (2, 2))
-    _, _, _, table = _check_against_masks(grids, pour, (2, 2), n_prps=4)
+    _, _, _, table = _check_against_masks(grids, pour, (2, 2))
     if n_cycle_prps == 3 and pour != (0, 0):
         cycle_rows = table.set_index(["cell_row", "cell_col"]).loc[[(0, 1), (1, 2)]]
         np.testing.assert_array_equal(cycle_rows["frp_watershed_area"], [48, 48])
@@ -309,7 +299,7 @@ def test_hwc_nodata_coarse_and_fine_cells(pour):
     fine = np.array([[0, 255, 255, 255], [64, 255, 255, 255]], dtype=np.uint8)
     coarse = np.array([[1, 0, 255]], dtype=np.uint8)
     grids = _grids(fine, np.array([[2, 10, 4, 3], [1, 10, 4, 3]], dtype=np.int32), coarse, (2, 2))
-    _, _, _, table = _check_against_masks(grids, pour, (2, 2), n_prps=4)
+    _, _, _, table = _check_against_masks(grids, pour, (2, 2))
     assert table["cell_col"].tolist() == ([] if pour == (0, 2) else [0])
 
 
@@ -353,7 +343,7 @@ def test_hwc_prps_use_original_perimeter_on_clipped_edges():
     fine = np.array([[0, 255, 4], [255, 255, 1], [255, 255, 64]], dtype=np.uint8)
     fa = np.array([[10, 0, 0], [0, 0, 9], [0, 0, 0]], dtype=np.int32)
     grids = _grids(fine, fa, [[0]], (4, 4))
-    similarity, _, _, table = _check_against_masks(grids, (0, 0), (4, 4), n_prps=4)
+    similarity, _, _, table = _check_against_masks(grids, (0, 0), (4, 4))
     assert tuple(table.loc[0, ["frp_row", "frp_col", "frp_rank"]]) == (0, 0, 1)
     assert similarity.array[0, 0] == pytest.approx(1 / 9)
 
@@ -365,12 +355,6 @@ def test_hwc_prps_use_original_perimeter_on_clipped_edges():
         ((0, 1), {}),
         ((0, 0), {"upstream_area_threshold": -1}),
         ((0, 0), {"upstream_area_threshold": np.nan}),
-        ((0, 0), {"n_prps": 0}),
-        ((0, 0), {"n_prps": 1.0}),
-        ((0, 0), {"n_prps": True}),
-        ((0, 0), {"similarity_threshold": 0.0}),
-        ((0, 0), {"similarity_threshold": 1.0}),
-        ((0, 0), {"similarity_threshold": np.nan}),
     ],
 )
 def test_hwc_validate_options(pour, kwargs):

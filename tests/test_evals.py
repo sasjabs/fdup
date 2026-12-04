@@ -147,7 +147,9 @@ def test_hwc_pipeline(pipeline) -> None:
     )
     score, _ = compare_watersheds(p["ws_fine"], p["ws_coarse_matched"])
     assert similarity.array[-1, -1] == pytest.approx(score)
-    np.testing.assert_array_equal(err_frp.array, err_max.array)
+    assert err_frp.array[-1, -1] == err_max.array[-1, -1] == 0.0
+    assert err_frp.array[1, 0] == pytest.approx(3.0)
+    assert err_max.array[1, 0] > err_frp.array[1, 0]
     assert tuple(table.loc[0, ["cell_row", "cell_col"]]) == (NC - 1, NC - 1)
     assert tuple(table.loc[0, ["frp_row", "frp_col", "frp_rank"]]) == (N - 1, N - 1, 1)
 

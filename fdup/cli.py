@@ -158,8 +158,6 @@ def _run_hwc(args):
         pour_row=pour_row,
         pour_col=pour_col,
         upstream_area_threshold=args.upstream_area_threshold,
-        n_prps=args.n_prps,
-        similarity_threshold=args.similarity_threshold,
     )
 
     fdup_io.write(similarity, args.o_similarity, overwrite=True)
@@ -559,14 +557,6 @@ def main(argv=None):
     p_hwc.add_argument(
         "--upstream-area-threshold", type=float, default=0.0,
         help="Minimum coarse watershed area (default: 0.0)",
-    )
-    p_hwc.add_argument(
-        "--n-prps", type=int, default=1,
-        help="Maximum number of potential representative fine pixels per coarse cell (default: 1)",
-    )
-    p_hwc.add_argument(
-        "--similarity-threshold", type=float, default=0.5,
-        help="Accept the first candidate with squared Ochiai similarity above this value (default: 0.5)",
     )
     p_hwc.add_argument(
         "--o-similarity", required=True, help="Output similarity raster path (GeoTIFF)"

@@ -119,17 +119,18 @@ See `examples/api_demo.py` for a fully self-contained pipeline that runs on a sy
 | `compare_watersheds(mask1, mask2)`                                                                  | Squared Ochiai overlap index + intersection mask.                                                             |
 | `compare_flowdir(flowdir_fine, flowdir_coarse, seeds, *, alpha, shuffle, strict_upstream, cascade)` | Per-seed flow-direction accuracy scores. Based on T. Samsonov's [fdcomp](https://github.com/tsamsonov/fdcomp) |
 | `huac(flowacc_fine, flowdir_coarse, flowacc_coarse, x, y, radius, *, upstream_area_threshold)`      | Hiearchical upstream-area comparison: returns an error raster and a DataFrame.                                |
-| `hwc(flowdir_fine, flowacc_fine, flowdir_coarse, pour_row, pour_col, *, upstream_area_threshold, n_prps, similarity_threshold)` | Hierarchical watershed comparison returning a similarity grid, two area error grids, and a DataFrame. |
+| `hwc(flowdir_fine, flowacc_fine, flowdir_coarse, pour_row, pour_col, *, upstream_area_threshold)` | Hierarchical watershed comparison returning a similarity grid, two area error grids, and a DataFrame. |
 | `flowdir_windrose(flowdir, mask)`                                                                   | Direction-frequency windrose for a flow direction grid.                                                       |
 | `windrose_emd(wr1, wr2)`                                                                            | Earth Mover's Distance between two windroses.                                                                 |
 
 With aligned fine and coarse grids, compare nested watersheds upstream of a coarse pour cell.
+HWC selects the highest-scoring fine watershed among each cell's valid outflowing perimeter pixels and its maximum-accumulation pixel.
 
 ```python
 from fdup.evals import hwc
 
 similarity, err_frp, err_max, table = hwc(
-    fd_fine, fa_fine, fd_coarse, pour_row=12, pour_col=8, n_prps=4,
+    fd_fine, fa_fine, fd_coarse, pour_row=12, pour_col=8,
 )
 ```
 
@@ -306,7 +307,7 @@ fdup huac --flowacc-fine fa_fine.tif --flowdir-coarse fd_coarse.tif \
 
 # HWC nested watershed overlap and area errors
 fdup hwc --flowdir-fine fd_fine.tif --flowacc-fine fa_fine.tif \
-     --flowdir-coarse fd_coarse.tif --x -80.05 --y 35.05 --n-prps 4 \
+     --flowdir-coarse fd_coarse.tif --x -80.05 --y 35.05 \
      --o-similarity similarity.tif --o-err-frp err_frp.tif \
      --o-err-max err_max.tif --o-csv hwc.csv
 ```

@@ -294,9 +294,7 @@ def test_cli_hwc(rasters, tmp_path, mode):
         "--flowdir-coarse", rasters["fd_coarse"],
         "--x", str(x),
         "--y", str(COARSE_Y),
-        "--n-prps", "4",
         "--upstream-area-threshold", "1.0",
-        "--similarity-threshold", "0.7",
         "--o-csv", str(csv),
     ]
     for name, path in outputs.items():
@@ -312,7 +310,7 @@ def test_cli_hwc(rasters, tmp_path, mode):
     coarse = fdup_io.read(rasters["fd_coarse"], grid_type=GridType.FlowDir)
     sim, err_frp, err_max, table = hwc(
         fine, accumulation, coarse, NC - 1, NC - 1,
-        n_prps=4, upstream_area_threshold=1.0, similarity_threshold=0.7,
+        upstream_area_threshold=1.0,
     )
     for path, expected in zip(outputs.values(), (sim, err_frp, err_max)):
         actual = fdup_io.read(str(path), grid_type=GridType.FlowAcc)
