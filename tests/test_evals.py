@@ -12,6 +12,7 @@ from fdup.evals import (
     compare_watersheds,
     flowdir_windrose,
     huac,
+    hwc,
     windrose_emd,
 )
 from fdup.evals.huac import _TABLE_COLUMNS
@@ -137,6 +138,18 @@ def test_huac(pipeline) -> None:
     assert list(df.columns) == list(_TABLE_COLUMNS), (
         f"DataFrame columns {list(df.columns)} != expected {list(_TABLE_COLUMNS)}"
     )
+
+
+def test_hwc_pipeline(pipeline) -> None:
+    p = pipeline
+    similarity, err_frp, err_max, table = hwc(
+        p["fd_fine"], p["fa_fine"], p["fd_coarse"], NC - 1, NC - 1,
+    )
+    score, _ = compare_watersheds(p["ws_fine"], p["ws_coarse_matched"])
+    assert similarity.array[-1, -1] == pytest.approx(score)
+    np.testing.assert_array_equal(err_frp.array, err_max.array)
+    assert tuple(table.loc[0, ["cell_row", "cell_col"]]) == (NC - 1, NC - 1)
+    assert tuple(table.loc[0, ["frp_row", "frp_col", "frp_rank"]]) == (N - 1, N - 1, 1)
 
 
 # ---------------------------------------------------------------------------

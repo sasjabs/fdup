@@ -12,18 +12,24 @@ Usage examples::
     fdup huac --flowacc-fine fa_fine.tif --flowdir-coarse fd_coarse.tif \\
               --flowacc-coarse fa_coarse.tif --x 10.5 --y 48.2 --radius 0.1 \\
               -o-raster err.tif -o-csv err.csv
+    fdup hwc --flowdir-fine fd_fine.tif --flowacc-fine fa_fine.tif \\
+             --flowdir-coarse fd_coarse.tif --x 10.5 --y 48.2 \\
+             --o-similarity similarity.tif --o-err-frp err_frp.tif \\
+             --o-err-max err_max.tif --o-csv hwc.csv
     fdup compare-watersheds --mask1 ws1.tif --mask2 ws2.tif
     fdup compare-flowdir --flowdir-fine fd_fine.tif --flowdir-coarse fd_coarse.tif \\
                          --seeds seeds.npz -o scores.npy
 """
 
 import argparse
+import math
 import sys
 from pathlib import Path
 
 import numpy as np
 
 from fdup._core.types import GridType
+from fdup._core.validation import check_crs_match, check_shape_match, check_transform_match
 from fdup._core.warmup import warmup
 from fdup import io as fdup_io
 from fdup import upscalers, utils, evals
@@ -122,6 +128,44 @@ def _run_huac(args):
 
     fdup_io.write(err_grid, args.o_raster, overwrite=True)
     df.to_csv(args.o_csv, index=False)
+
+
+def _run_hwc(args):
+    warmup()
+    fd_fine = fdup_io.read(args.flowdir_fine, grid_type=GridType.FlowDir)
+    fa_fine = fdup_io.read(args.flowacc_fine, grid_type=GridType.FlowAcc)
+    fd_coarse = fdup_io.read(args.flowdir_coarse, grid_type=GridType.FlowDir)
+
+    if args.radius is None:
+        col_f, row_f = ~fd_coarse.meta.transform * (args.x, args.y)
+        pour_row, pour_col = math.floor(row_f), math.floor(col_f)
+    else:
+        if args.flowacc_coarse is None:
+            fa_coarse = utils.flow_accumulation(fd_coarse)
+        else:
+            fa_coarse = fdup_io.read(args.flowacc_coarse, grid_type=GridType.FlowAcc)
+            check_shape_match(fd_coarse, fa_coarse)
+            check_transform_match(fd_coarse, fa_coarse)
+            check_crs_match(fd_coarse, fa_coarse)
+        pour_row, pour_col = utils.snap_pour_cell(
+            fa_coarse, x=args.x, y=args.y, radius=args.radius
+        )
+
+    similarity, err_frp, err_max, table = evals.hwc(
+        fd_fine,
+        fa_fine,
+        fd_coarse,
+        pour_row=pour_row,
+        pour_col=pour_col,
+        upstream_area_threshold=args.upstream_area_threshold,
+        n_prps=args.n_prps,
+        similarity_threshold=args.similarity_threshold,
+    )
+
+    fdup_io.write(similarity, args.o_similarity, overwrite=True)
+    fdup_io.write(err_frp, args.o_err_frp, overwrite=True)
+    fdup_io.write(err_max, args.o_err_max, overwrite=True)
+    table.to_csv(args.o_csv, index=False)
 
 
 def _run_compare_watersheds(args):
@@ -486,6 +530,56 @@ def main(argv=None):
              "error raster but traversal continues through them (default: 0.0)",
     )
     p_huac.set_defaults(func=_run_huac)
+
+    # ------------------------------------------------------------------
+    # hwc
+    # ------------------------------------------------------------------
+    p_hwc = subparsers.add_parser(
+        "hwc", help="Hierarchical Watershed Comparison (HWC)"
+    )
+    p_hwc.add_argument(
+        "--flowdir-fine", required=True, help="Fine-resolution flow direction raster"
+    )
+    p_hwc.add_argument(
+        "--flowacc-fine", required=True, help="Fine-resolution flow accumulation raster"
+    )
+    p_hwc.add_argument(
+        "--flowdir-coarse", required=True, help="Coarse-resolution flow direction raster"
+    )
+    p_hwc.add_argument("--x", type=float, required=True, help="Pour point X coordinate (CRS units)")
+    p_hwc.add_argument("--y", type=float, required=True, help="Pour point Y coordinate (CRS units)")
+    p_hwc.add_argument(
+        "--radius", type=float, help="Snap radius in CRS units (degrees for EPSG:4326)"
+    )
+    p_hwc.add_argument(
+        "--flowacc-coarse",
+        help="Coarse-resolution flow accumulation raster for snapping with --radius "
+             "(computed when omitted)",
+    )
+    p_hwc.add_argument(
+        "--upstream-area-threshold", type=float, default=0.0,
+        help="Minimum coarse watershed area (default: 0.0)",
+    )
+    p_hwc.add_argument(
+        "--n-prps", type=int, default=1,
+        help="Maximum number of potential representative fine pixels per coarse cell (default: 1)",
+    )
+    p_hwc.add_argument(
+        "--similarity-threshold", type=float, default=0.5,
+        help="Accept the first candidate with squared Ochiai similarity above this value (default: 0.5)",
+    )
+    p_hwc.add_argument(
+        "--o-similarity", required=True, help="Output similarity raster path (GeoTIFF)"
+    )
+    p_hwc.add_argument(
+        "--o-err-frp", required=True, help="Output area error raster for the selected pixel (GeoTIFF)"
+    )
+    p_hwc.add_argument(
+        "--o-err-max", required=True,
+        help="Output area error raster for the maximum-accumulation pixel (GeoTIFF)",
+    )
+    p_hwc.add_argument("--o-csv", required=True, help="Output per-cell table path (CSV)")
+    p_hwc.set_defaults(func=_run_hwc)
 
     # ------------------------------------------------------------------
     # compare-watersheds

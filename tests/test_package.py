@@ -33,6 +33,7 @@ def test_submodule_imports():
     assert callable(fdup.evals.compare_watersheds)
     assert callable(fdup.evals.compare_flowdir)
     assert callable(fdup.evals.huac)
+    assert callable(fdup.evals.hwc)
     assert callable(fdup.evals.flowdir_windrose)
     assert callable(fdup.evals.windrose_emd)
     assert callable(fdup.plots.upscaled_map)
