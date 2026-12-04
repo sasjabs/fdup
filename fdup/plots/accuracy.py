@@ -17,6 +17,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
+from matplotlib.ticker import LogFormatterSciNotation
 
 from fdup.plots._style import RC, add_titles, legend_right, resolve_colors, save
 
@@ -24,6 +25,17 @@ __all__ = ["accurs_plot"]
 
 _DEFAULT_WIDTH = 6.0
 _DEFAULT_HEIGHT = 4.0
+
+
+class _CompactLogFormatter(LogFormatterSciNotation):
+    """Keep Matplotlib's log-label selection, using plain scientific text."""
+
+    def __call__(self, x: float, pos: int | None = None) -> str:
+        if not super().__call__(x, pos):
+            return ""
+        return np.format_float_scientific(
+            x, precision=10, trim="-", exp_digits=1
+        ).replace(".e", "e")
 
 
 # ---------------------------------------------------------------------------
@@ -313,6 +325,8 @@ def accurs_plot(
             (line,) = ax.plot(x, y, color=color, linewidth=linewidth)
             handles.append(line)
         ax.set_xscale("log")
+        ax.xaxis.set_major_formatter(_CompactLogFormatter())
+        ax.xaxis.set_minor_formatter(_CompactLogFormatter())
         ax.set_xlim(xmin, xmax)
         ax.set_ylim(ymin, ymax)
         ax.set_xlabel(x_label)

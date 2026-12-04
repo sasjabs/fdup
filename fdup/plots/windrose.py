@@ -60,6 +60,7 @@ _FULL_SECTOR_RAD = np.deg2rad(45.0)
 _BAR_GROUP_RAD = _FULL_SECTOR_RAD * 0.8
 _ARC_SAMPLES = 24
 _RMAX_FACTOR = 1.05
+_DEFAULT_RMAX = 0.4
 _RLABEL_DEG = 67.5
 _SUM_ATOL = 1e-6
 
@@ -354,6 +355,8 @@ def windrose_plot(
     legend_title: str | None = None,
     legend_labels: Sequence[str] | None = None,
     ref_labels: Sequence[str] = ("Theoretical distribution", "Reference distribution"),
+    allow_overflow: bool = False,
+    max_plot_radius: float | None = None,
     output: str | Path | None = "windrose_plot.png",
     dpi: float = 300,
 ) -> tuple[Figure, Axes]:
@@ -406,6 +409,13 @@ def windrose_plot(
         *add_custom_ref*.  A reference that is not drawn is omitted, and
         the blank spacer before the reference entries is omitted when no
         reference is drawn.
+    allow_overflow :
+        If false (the default), use a radius of 0.4 and clip bars at the
+        border. If true, bars can extend beyond the chosen border.
+    max_plot_radius :
+        With *allow_overflow*, an optional finite positive radius no greater
+        than 1. If omitted, the radius fits the bars and reference arcs with
+        5% headroom. Ignored when *allow_overflow* is false.
     output :
         Path to write a PNG.  Default ``'windrose_plot.png'``.  ``None``
         skips saving.
@@ -425,7 +435,8 @@ def windrose_plot(
         does not sum to 1 (±1e-6), when *add_ref* is not ``None``,
         ``'dist'``, or ``'count'``, when *legend_labels* or *ref_labels*
         have the wrong length, or when *size* is not ``None``, a positive
-        number, or a positive ``(width, height)`` pair.
+        number, or a positive ``(width, height)`` pair, or when an active
+        *max_plot_radius* is not a finite number in ``(0, 1]``.
     """
     data = _series_matrix(windrose)
     n = int(data.shape[0])
@@ -440,7 +451,19 @@ def windrose_plot(
     ref_pair = _reference_label_pair(ref_labels)
     palette = resolve_colors(colors, n)
     figsize = _resolve_size(size)
-    rmax = _rmax(data, add_ref, custom)
+    if not allow_overflow:
+        rmax = _DEFAULT_RMAX
+    elif max_plot_radius is None:
+        rmax = _rmax(data, add_ref, custom)
+    else:
+        try:
+            if isinstance(max_plot_radius, (bool, str, bytes)):
+                raise ValueError
+            rmax = float(max_plot_radius)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("max_plot_radius must be a finite number in (0, 1].") from exc
+        if not np.isfinite(rmax) or not 0.0 < rmax <= 1.0:
+            raise ValueError("max_plot_radius must be a finite number in (0, 1].")
 
     with plt.rc_context(RC):
         fig, ax = plt.subplots(
@@ -455,7 +478,7 @@ def windrose_plot(
         bar_width = _BAR_GROUP_RAD / n
         offsets = (np.arange(n) - (n - 1) / 2.0) * bar_width
         for i in range(n):
-            ax.bar(
+            bars = ax.bar(
                 _DIRECTION_THETA + offsets[i],
                 data[i],
                 width=bar_width,
@@ -463,6 +486,10 @@ def windrose_plot(
                 edgecolor="none",
                 color=palette[i],
             )
+            if allow_overflow:
+                for bar, height in zip(bars, data[i]):
+                    if height > rmax:
+                        bar.set_clip_on(False)
 
         if add_ref == "dist":
             _draw_arcs(ax, np.full(8, _DIST_RADIUS), "--", linewidth)
@@ -471,8 +498,8 @@ def windrose_plot(
         if custom is not None:
             _draw_arcs(ax, custom, ":", linewidth)
 
-        ax.set_ylim(0.0, rmax)
         _apply_radial_labels(ax, rmax)
+        ax.set_ylim(0.0, rmax)
         ax.set_rlabel_position(_RLABEL_DEG)
         _style_polar_frame(ax)
 

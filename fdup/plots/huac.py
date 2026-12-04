@@ -194,8 +194,10 @@ def _resolve_point_color(color: str) -> tuple[Colormap | None, tuple | None]:
         return None, rgba
 
 
-def _log10_ols(x: np.ndarray, y: np.ndarray) -> tuple[float, float, float, float]:
-    """OLS of ``log10(y)`` on ``log10(x)``.  Returns slope, intercept, R², RMSE."""
+def _log10_stats(
+    x: np.ndarray, y: np.ndarray,
+) -> tuple[float, float, float, float, float]:
+    """Return the log10 fit's slope, intercept, R², and both line RMSEs."""
     if x.size < 2:
         raise ValueError(
             f"stats=True requires at least 2 points, got {x.size} after filtering."
@@ -208,8 +210,9 @@ def _log10_ols(x: np.ndarray, y: np.ndarray) -> tuple[float, float, float, float
     ss_res = float(np.sum(resid ** 2))
     ss_tot = float(np.sum((log_y - float(np.mean(log_y))) ** 2))
     r2 = 1.0 if ss_tot == 0.0 else 1.0 - ss_res / ss_tot
-    rmse = float(np.sqrt(np.mean(resid ** 2)))
-    return slope, intercept, r2, rmse
+    rmse_fit = float(np.sqrt(np.mean(resid ** 2)))
+    rmse_eq = float(np.sqrt(np.mean((log_y - log_x) ** 2)))
+    return slope, intercept, r2, rmse_fit, rmse_eq
 
 
 def _add_fit_line(
@@ -221,7 +224,7 @@ def _add_fit_line(
 ) -> None:
     x_line = np.array([lo, hi], dtype=np.float64)
     y_line = 10.0 ** (slope * np.log10(x_line) + intercept)
-    ax.plot(x_line, y_line, color="black", linestyle="--", linewidth=0.6, zorder=3)
+    ax.plot(x_line, y_line, color="black", linestyle=":", linewidth=0.6, zorder=3.5)
 
 
 def _add_error_colorbar(
@@ -250,11 +253,13 @@ def _add_error_colorbar(
         cbar.set_label(label)
 
 
-def _add_stats_box(ax: Axes, r2: float, rmse: float) -> None:
+def _add_stats_box(ax: Axes, r2: float, rmse_fit: float, rmse_eq: float) -> None:
     ax.text(
         0.04,
         0.96,
-        f"R² = {r2:.3f}\nRMSE = {rmse:.3f}",
+        f"R² = {r2:.3f}\n"
+        rf"$\mathrm{{RMSE}}_{{\mathrm{{fit}}}}$ = {rmse_fit:.3f}" "\n"
+        rf"$\mathrm{{RMSE}}_{{\mathrm{{eq}}}}$ = {rmse_eq:.3f}",
         transform=ax.transAxes,
         ha="left",
         va="top",
@@ -314,8 +319,9 @@ def huac_scatterplot(
         Scatter marker area passed as ``s``.  Default ``0.25``.
     stats :
         When ``True`` (default), draw an OLS line fitted to
-        ``log10(x)`` and ``log10(y)`` and annotate R² and RMSE of that
-        fit, both in log10 units.  At least two points are required.
+        ``log10(x)`` and ``log10(y)`` and annotate its R² and RMSE, plus
+        the RMSE from the 1:1 line.  Both RMSEs are in log10 units.
+        At least two points are required.
     size :
         Figure size in inches.  ``None`` uses ``(5, 5)``.  A number is
         both width and height.  A ``(width, height)`` pair is ``figsize``.
@@ -359,9 +365,7 @@ def huac_scatterplot(
     x_label = xlabel if xlabel is not None else r"Reference upstream area, km$^2$"
     y_label = ylabel if ylabel is not None else r"Upscaled upstream area, km$^2$"
 
-    fit: tuple[float, float, float, float] | None = None
-    if stats:
-        fit = _log10_ols(x, y)
+    plot_stats = _log10_stats(x, y) if stats else None
 
     with plt.rc_context(RC):
         fig, ax = plt.subplots(figsize=figsize)
@@ -391,10 +395,20 @@ def huac_scatterplot(
                 zorder=2,
             )
 
-        if fit is not None:
-            slope, intercept, r2, rmse = fit
+        ax.plot(
+            [lo, hi],
+            [lo, hi],
+            color=RC["grid.color"],
+            linestyle=RC["grid.linestyle"],
+            linewidth=RC["grid.linewidth"],
+            alpha=RC["grid.alpha"],
+            zorder=3,
+        )
+
+        if plot_stats is not None:
+            slope, intercept, r2, rmse_fit, rmse_eq = plot_stats
             _add_fit_line(ax, slope, intercept, lo, hi)
-            _add_stats_box(ax, r2, rmse)
+            _add_stats_box(ax, r2, rmse_fit, rmse_eq)
 
         ax.set_xlim(lo, hi)
         ax.set_ylim(lo, hi)
