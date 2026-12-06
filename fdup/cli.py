@@ -9,13 +9,9 @@ Usage examples::
     fdup d8    --dem dem.tif -o flowdir.tif
     fdup flowacc --flowdir flowdir.tif -o flowacc.tif
     fdup watershed --flowdir flowdir.tif --x 10.5 --y 48.2 --radius 0.1 -o mask.tif
-    fdup huac --flowacc-fine fa_fine.tif --flowdir-coarse fd_coarse.tif \\
-              --flowacc-coarse fa_coarse.tif --x 10.5 --y 48.2 --radius 0.1 \\
-              -o-raster err.tif -o-csv err.csv
     fdup hwc --flowdir-fine fd_fine.tif --flowacc-fine fa_fine.tif \\
              --flowdir-coarse fd_coarse.tif --x 10.5 --y 48.2 \\
-             --o-similarity similarity.tif --o-err-frp err_frp.tif \\
-             --o-err-max err_max.tif --o-csv hwc.csv
+             --o-similarity similarity.tif --o-csv hwc.csv
     fdup compare-watersheds --mask1 ws1.tif --mask2 ws2.tif
     fdup compare-flowdir --flowdir-fine fd_fine.tif --flowdir-coarse fd_coarse.tif \\
                          --seeds seeds.npz -o scores.npy
@@ -107,29 +103,6 @@ def _run_watershed(args):
     fdup_io.write(mask, args.output, overwrite=True)
 
 
-def _run_huac(args):
-    warmup()
-    fa_fine = fdup_io.read(args.flowacc_fine, grid_type=GridType.FlowAcc)
-    fd_coarse = fdup_io.read(args.flowdir_coarse, grid_type=GridType.FlowDir)
-    fa_coarse = fdup_io.read(args.flowacc_coarse, grid_type=GridType.FlowAcc)
-
-    pour_row, pour_col = utils.snap_pour_cell(
-        fa_coarse, x=args.x, y=args.y, radius=args.radius
-    )
-
-    err_grid, df = evals.huac(
-        fa_fine,
-        fd_coarse,
-        fa_coarse,
-        pour_row=pour_row,
-        pour_col=pour_col,
-        upstream_area_threshold=args.upstream_area_threshold,
-    )
-
-    fdup_io.write(err_grid, args.o_raster, overwrite=True)
-    df.to_csv(args.o_csv, index=False)
-
-
 def _run_hwc(args):
     warmup()
     fd_fine = fdup_io.read(args.flowdir_fine, grid_type=GridType.FlowDir)
@@ -151,7 +124,7 @@ def _run_hwc(args):
             fa_coarse, x=args.x, y=args.y, radius=args.radius
         )
 
-    similarity, err_frp, err_max, table = evals.hwc(
+    table, similarity = evals.hwc(
         fd_fine,
         fa_fine,
         fd_coarse,
@@ -161,8 +134,6 @@ def _run_hwc(args):
     )
 
     fdup_io.write(similarity, args.o_similarity, overwrite=True)
-    fdup_io.write(err_frp, args.o_err_frp, overwrite=True)
-    fdup_io.write(err_max, args.o_err_max, overwrite=True)
     table.to_csv(args.o_csv, index=False)
 
 
@@ -486,50 +457,6 @@ def main(argv=None):
     p_ws.set_defaults(func=_run_watershed)
 
     # ------------------------------------------------------------------
-    # huac
-    # ------------------------------------------------------------------
-    p_huac = subparsers.add_parser(
-        "huac", help="Hierarchical Upstream Area Comparison (HUAC)"
-    )
-    p_huac.add_argument(
-        "--flowacc-fine", required=True, dest="flowacc_fine",
-        help="Fine-resolution flow accumulation raster"
-    )
-    p_huac.add_argument(
-        "--flowdir-coarse", required=True, dest="flowdir_coarse",
-        help="Coarse-resolution flow direction raster"
-    )
-    p_huac.add_argument(
-        "--flowacc-coarse", required=True, dest="flowacc_coarse",
-        help="Coarse-resolution flow accumulation raster"
-    )
-    p_huac.add_argument("--x", type=float, required=True, help="Pour point X coordinate (CRS units)")
-    p_huac.add_argument("--y", type=float, required=True, help="Pour point Y coordinate (CRS units)")
-    p_huac.add_argument(
-        "--radius",
-        type=float,
-        required=True,
-        help="Snap radius in CRS units for pour point snapping",
-    )
-    p_huac.add_argument(
-        "-o-raster", "--o-raster", required=True, dest="o_raster",
-        help="Output error raster path (GeoTIFF)"
-    )
-    p_huac.add_argument(
-        "-o-csv", "--o-csv", required=True, dest="o_csv",
-        help="Output per-cell DataFrame CSV path"
-    )
-    p_huac.add_argument(
-        "--upstream-area-threshold",
-        type=float,
-        default=0.0,
-        dest="upstream_area_threshold",
-        help="Coarse cells below this accumulation value are skipped in the "
-             "error raster but traversal continues through them (default: 0.0)",
-    )
-    p_huac.set_defaults(func=_run_huac)
-
-    # ------------------------------------------------------------------
     # hwc
     # ------------------------------------------------------------------
     p_hwc = subparsers.add_parser(
@@ -560,13 +487,6 @@ def main(argv=None):
     )
     p_hwc.add_argument(
         "--o-similarity", required=True, help="Output similarity raster path (GeoTIFF)"
-    )
-    p_hwc.add_argument(
-        "--o-err-frp", required=True, help="Output area error raster for the selected pixel (GeoTIFF)"
-    )
-    p_hwc.add_argument(
-        "--o-err-max", required=True,
-        help="Output area error raster for the maximum-accumulation pixel (GeoTIFF)",
     )
     p_hwc.add_argument("--o-csv", required=True, help="Output per-cell table path (CSV)")
     p_hwc.set_defaults(func=_run_hwc)

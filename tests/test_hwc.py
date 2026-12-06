@@ -35,14 +35,10 @@ _DIRECTIONS = {
     128: (-1, 1),
 }
 _CODES_BY_STEP = {step: code for code, step in _DIRECTIONS.items()}
-_INT_COLUMNS = ("cell_row", "cell_col", "frp_row", "frp_col", "frp_rank")
+_INT_COLUMNS = ("cell_row", "cell_col", "max_pixel_row", "max_pixel_col", "frp_row", "frp_col", "frp_rank")
 _FLOAT_COLUMNS = (
-    "coarse_watershed_area",
-    "max_similarity",
-    "frp_watershed_area",
-    "max_pixel_watershed_area",
-    "err_frp",
-    "err_max",
+    "coarse_upstream_area", "fine_max_upstream_area", "frp_upstream_area",
+    "similarity", "err_frp", "err_max",
 )
 _COLUMNS = _INT_COLUMNS + _FLOAT_COLUMNS
 _DTYPES = dict.fromkeys(_INT_COLUMNS, "int64") | dict.fromkeys(_FLOAT_COLUMNS, "float64")
@@ -118,10 +114,10 @@ def _mask_reference(
     upstream_area_threshold=0.0,
 ):
     """Delineate every nested watershed independently using public utilities."""
-    grids = tuple(np.full(coarse.shape, np.nan, dtype=np.float32) for _ in range(3))
+    similarity = np.full(coarse.shape, np.nan, dtype=np.float32)
     rows = []
     if coarse.array[pour] == 255:
-        return (*grids, pd.DataFrame(columns=_COLUMNS).astype(_DTYPES))
+        return pd.DataFrame(columns=_COLUMNS).astype(_DTYPES), similarity
 
     for cell in _basin_order(coarse.array, pour):
         coarse_mask = delineate_watershed(coarse, *cell)
@@ -144,39 +140,37 @@ def _mask_reference(
         rank = int(np.argmax(scores))
         frp_error = (coarse_area - areas[rank]) / areas[rank]
         max_error = (coarse_area - areas[0]) / areas[0]
-        for grid, value in zip(grids, (scores[rank], frp_error, max_error)):
-            grid[cell] = value
+        similarity[cell] = scores[rank]
         rows.append((
-            *cell, *candidates[rank], rank + 1, coarse_area, scores[rank],
-            areas[rank], areas[0], frp_error, max_error,
+            *cell, *candidates[0], *candidates[rank], rank + 1, coarse_area,
+            areas[0], areas[rank], scores[rank], frp_error, max_error,
         ))
 
-    return (*grids, pd.DataFrame(rows, columns=_COLUMNS).astype(_DTYPES))
+    return pd.DataFrame(rows, columns=_COLUMNS).astype(_DTYPES), similarity
 
 
 def _check_against_masks(grids, pour, k, offset=(0, 0), **kwargs):
     actual = hwc(*grids, *pour, **kwargs)
     expected = _mask_reference(*grids, pour, k, offset, **kwargs)
-    for grid, array in zip(actual[:3], expected[:3]):
-        assert grid.meta.type == GridType.FlowAcc
-        assert np.isnan(grid.meta.nodata)
-        assert grid.meta.transform == grids[2].meta.transform
-        assert grid.meta.crs == grids[2].meta.crs
-        assert grid.array.dtype == np.float32
-        np.testing.assert_allclose(grid.array, array, rtol=1e-6, atol=1e-7)
+    table, grid = actual
+    expected_table, array = expected
+    assert grid.meta.type == GridType.FlowAcc
+    assert np.isnan(grid.meta.nodata)
+    assert grid.meta.transform == grids[2].meta.transform
+    assert grid.meta.crs == grids[2].meta.crs
+    assert grid.array.dtype == np.float32
+    np.testing.assert_allclose(grid.array, array, rtol=1e-6, atol=1e-7)
     pd.testing.assert_frame_equal(
-        actual[3].loc[:, list(_INT_COLUMNS)],
-        expected[3].loc[:, list(_INT_COLUMNS)],
+        table.loc[:, list(_INT_COLUMNS)], expected_table.loc[:, list(_INT_COLUMNS)],
         check_exact=True,
     )
-    assert tuple(actual[3].columns) == _COLUMNS
-    assert actual[3].dtypes.astype(str).to_dict() == _DTYPES
+    assert tuple(table.columns) == _COLUMNS
+    assert table.dtypes.astype(str).to_dict() == _DTYPES
     np.testing.assert_allclose(
-        actual[3].loc[:, list(_FLOAT_COLUMNS)],
-        expected[3].loc[:, list(_FLOAT_COLUMNS)],
+        table.loc[:, list(_FLOAT_COLUMNS)], expected_table.loc[:, list(_FLOAT_COLUMNS)],
         rtol=1e-6, atol=1e-7,
     )
-    scores = actual[0].array[np.isfinite(actual[0].array)]
+    scores = grid.array[np.isfinite(grid.array)]
     assert np.all((0 <= scores) & (scores <= 1))
     return actual
 
@@ -237,7 +231,7 @@ def test_hwc_native_accumulation_dtypes(dtype):
     accumulation[0, :3] = sentinel, lower, higher
     accumulation[1, 1:3] = invalid_direction, higher
     grids = _grids(directions, accumulation, [[0]], (4, 3), nodata=sentinel)
-    _, _, _, table = _check_against_masks(grids, (0, 0), (4, 3))
+    table, _ = _check_against_masks(grids, (0, 0), (4, 3))
     assert tuple(table.loc[0, ["frp_row", "frp_col", "frp_rank"]]) == (0, 2, 1)
 
 
@@ -245,7 +239,7 @@ def test_hwc_ignores_out_of_range_integer_nodata():
     fine = np.array([[1, 0]], dtype=np.uint8)
     acc = np.array([[1, np.iinfo(np.uint64).max]], dtype=np.uint64)
     grids = _grids(fine, acc, [[0]], (2, 1), nodata=2**64)
-    similarity, _, _, table = _check_against_masks(grids, (0, 0), (2, 1))
+    table, similarity = _check_against_masks(grids, (0, 0), (2, 1))
     assert tuple(table.loc[0, ["frp_row", "frp_col"]]) == (0, 1)
     assert similarity.array[0, 0] == 1.0
 
@@ -256,17 +250,19 @@ def test_hwc_selects_highest_scoring_prp():
     accumulation[0, 0] = 30
     accumulation[3, 1] = accumulation[3, 3] = 20
     grids = _grids(fine, accumulation, [[0]], (4, 4))
-    sim, _, err_max, table = _check_against_masks(grids, (0, 0), (4, 4))
+    table, sim = _check_against_masks(grids, (0, 0), (4, 4))
     assert sim.array[0, 0] == 0.5
-    assert err_max.array[0, 0] == 15
+    assert table.loc[0, "err_max"] == 15
     assert tuple(table.loc[0, ["frp_row", "frp_col", "frp_rank"]]) == (3, 3, 3)
+    assert tuple(table.loc[0, ["max_pixel_row", "max_pixel_col"]]) == (0, 0)
+    assert table.loc[0, "err_frp"] == 1.0
 
 
 def test_hwc_similarity_tie_keeps_first_candidate():
     fine = np.array([[0, 4], [64, 4]], dtype=np.uint8)
     acc = np.array([[3, 1], [1, 2]], dtype=np.int32)
     grids = _grids(fine, acc, [[0]], (2, 2))
-    sim, _, _, table = _check_against_masks(grids, (0, 0), (2, 2))
+    table, sim = _check_against_masks(grids, (0, 0), (2, 2))
     assert sim.array[0, 0] == 0.5
     assert table.loc[0, "frp_rank"] == 1
 
@@ -287,11 +283,11 @@ def test_hwc_fine_and_coarse_cycles(n_cycle_prps, pour):
     for point in cycle[:n_cycle_prps]:
         acc[point] = 2.0
     grids = _grids(fine, acc, coarse, (2, 2))
-    _, _, _, table = _check_against_masks(grids, pour, (2, 2))
+    table, _ = _check_against_masks(grids, pour, (2, 2))
     if n_cycle_prps == 3 and pour != (0, 0):
         cycle_rows = table.set_index(["cell_row", "cell_col"]).loc[[(0, 1), (1, 2)]]
-        np.testing.assert_array_equal(cycle_rows["frp_watershed_area"], [48, 48])
-        np.testing.assert_array_equal(cycle_rows["coarse_watershed_area"], [144, 144])
+        np.testing.assert_array_equal(cycle_rows["frp_upstream_area"], [48, 48])
+        np.testing.assert_array_equal(cycle_rows["coarse_upstream_area"], [144, 144])
 
 
 @pytest.mark.parametrize("pour", [(0, 0), (0, 1), (0, 2)])
@@ -299,7 +295,7 @@ def test_hwc_nodata_coarse_and_fine_cells(pour):
     fine = np.array([[0, 255, 255, 255], [64, 255, 255, 255]], dtype=np.uint8)
     coarse = np.array([[1, 0, 255]], dtype=np.uint8)
     grids = _grids(fine, np.array([[2, 10, 4, 3], [1, 10, 4, 3]], dtype=np.int32), coarse, (2, 2))
-    _, _, _, table = _check_against_masks(grids, pour, (2, 2))
+    table, _ = _check_against_masks(grids, pour, (2, 2))
     assert table["cell_col"].tolist() == ([] if pour == (0, 2) else [0])
 
 
@@ -308,9 +304,8 @@ def test_hwc_identical_watersheds_in_partial_footprint(epsg):
     fine = np.array([[2, 2, 4], [2, 2, 4], [1, 1, 0]], dtype=np.uint8)
     fd, _, coarse = _grids(fine, np.zeros(fine.shape), [[0]], (4, 4), epsg=epsg)
     fa = flow_accumulation(fd)
-    similarity, err_frp, err_max, table = _check_against_masks((fd, fa, coarse), (0, 0), (4, 4))
-    assert similarity.array[0, 0] == table.loc[0, "max_similarity"] == 1.0
-    assert err_frp.array[0, 0] == err_max.array[0, 0] == 0.0
+    table, similarity = _check_against_masks((fd, fa, coarse), (0, 0), (4, 4))
+    assert similarity.array[0, 0] == table.loc[0, "similarity"] == 1.0
     assert table.loc[0, "err_frp"] == table.loc[0, "err_max"] == 0.0
 
 
@@ -327,9 +322,8 @@ def test_hwc_identical_geographic_watersheds_along_long_channel():
         Grid.create(accumulation, GridType.FlowAcc, transform, crs),
         Grid.create([[0]], GridType.FlowDir, transform * Affine.scale(*k), crs),
     )
-    similarity, err_frp, err_max, table = _check_against_masks(grids, (0, 0), k)
-    assert similarity.array[0, 0] == table.loc[0, "max_similarity"] == 1.0
-    assert err_frp.array[0, 0] == err_max.array[0, 0] == 0.0
+    table, similarity = _check_against_masks(grids, (0, 0), k)
+    assert similarity.array[0, 0] == table.loc[0, "similarity"] == 1.0
     assert table.loc[0, "err_frp"] == table.loc[0, "err_max"] == 0.0
 
 
@@ -343,7 +337,7 @@ def test_hwc_prps_use_original_perimeter_on_clipped_edges():
     fine = np.array([[0, 255, 4], [255, 255, 1], [255, 255, 64]], dtype=np.uint8)
     fa = np.array([[10, 0, 0], [0, 0, 9], [0, 0, 0]], dtype=np.int32)
     grids = _grids(fine, fa, [[0]], (4, 4))
-    similarity, _, _, table = _check_against_masks(grids, (0, 0), (4, 4))
+    table, similarity = _check_against_masks(grids, (0, 0), (4, 4))
     assert tuple(table.loc[0, ["frp_row", "frp_col", "frp_rank"]]) == (0, 0, 1)
     assert similarity.array[0, 0] == pytest.approx(1 / 9)
 
@@ -410,7 +404,7 @@ def test_hwc_peak_scratch_scales_with_basin(fine_side, basin_side):
 
     tracemalloc.start()
     try:
-        similarity, *_ = hwc(*grids, 0, 0)
+        _, similarity = hwc(*grids, 0, 0)
         _, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()

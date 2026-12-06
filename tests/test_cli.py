@@ -255,36 +255,9 @@ def test_cli_watershed_snap(rasters, tmp_path):
     assert g.shape == (N, N)
 
 
-# ---------------------------------------------------------------------------
-# huac
-# ---------------------------------------------------------------------------
-
-
-def test_cli_huac(rasters, tmp_path):
-    o_raster = tmp_path / "err.tif"
-    o_csv = tmp_path / "err.csv"
-    _run([
-        "huac",
-        "--flowacc-fine",    rasters["fa_fine"],
-        "--flowdir-coarse",  rasters["fd_coarse"],
-        "--flowacc-coarse",  rasters["fa_coarse"],
-        "--x",               str(COARSE_X),
-        "--y",               str(COARSE_Y),
-        "--radius",          "5.0",
-        "-o-raster",         str(o_raster),
-        "-o-csv",            str(o_csv),
-    ])
-    assert o_raster.exists()
-    assert o_csv.exists()
-    g = fdup_io.read(str(o_raster), grid_type=GridType.FlowAcc)
-    assert g.shape == (NC, NC)
-    df = pd.read_csv(str(o_csv))
-    assert len(df.columns) > 0
-
-
 @pytest.mark.parametrize("mode", ["direct", "snap-derived", "snap-supplied"])
 def test_cli_hwc(rasters, tmp_path, mode):
-    outputs = {name: tmp_path / f"{name}.tif" for name in ("similarity", "err-frp", "err-max")}
+    output = tmp_path / "similarity.tif"
     csv = tmp_path / "hwc.csv"
     x = COARSE_X if mode == "direct" else COARSE_X - 4.0
     argv = [
@@ -297,8 +270,7 @@ def test_cli_hwc(rasters, tmp_path, mode):
         "--upstream-area-threshold", "1.0",
         "--o-csv", str(csv),
     ]
-    for name, path in outputs.items():
-        argv.extend([f"--o-{name}", str(path)])
+    argv.extend(["--o-similarity", str(output)])
     if mode.startswith("snap"):
         argv.extend(["--radius", "4.5"])
     if mode == "snap-supplied":
@@ -308,17 +280,16 @@ def test_cli_hwc(rasters, tmp_path, mode):
     fine = fdup_io.read(rasters["fd_fine"], grid_type=GridType.FlowDir)
     accumulation = fdup_io.read(rasters["fa_fine"], grid_type=GridType.FlowAcc)
     coarse = fdup_io.read(rasters["fd_coarse"], grid_type=GridType.FlowDir)
-    sim, err_frp, err_max, table = hwc(
+    table, sim = hwc(
         fine, accumulation, coarse, NC - 1, NC - 1,
         upstream_area_threshold=1.0,
     )
-    for path, expected in zip(outputs.values(), (sim, err_frp, err_max)):
-        actual = fdup_io.read(str(path), grid_type=GridType.FlowAcc)
-        assert actual.array.dtype == np.float32
-        assert np.isnan(actual.meta.nodata)
-        assert actual.meta.transform == coarse.meta.transform
-        assert actual.meta.crs == coarse.meta.crs
-        np.testing.assert_array_equal(actual.array, expected.array)
+    actual = fdup_io.read(str(output), grid_type=GridType.FlowAcc)
+    assert actual.array.dtype == np.float32
+    assert np.isnan(actual.meta.nodata)
+    assert actual.meta.transform == coarse.meta.transform
+    assert actual.meta.crs == coarse.meta.crs
+    np.testing.assert_array_equal(actual.array, sim.array)
     pd.testing.assert_frame_equal(pd.read_csv(csv), table, atol=1e-10, rtol=1e-10)
 
 

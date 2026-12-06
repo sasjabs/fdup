@@ -25,13 +25,15 @@ from fdup.utils.watershed import _BFS_BACK, _BFS_DC, _BFS_DR
 _TABLE_DTYPES = {
     "cell_row": np.int64,
     "cell_col": np.int64,
+    "max_pixel_row": np.int64,
+    "max_pixel_col": np.int64,
     "frp_row": np.int64,
     "frp_col": np.int64,
     "frp_rank": np.int64,
-    "coarse_watershed_area": np.float64,
-    "max_similarity": np.float64,
-    "frp_watershed_area": np.float64,
-    "max_pixel_watershed_area": np.float64,
+    "coarse_upstream_area": np.float64,
+    "fine_max_upstream_area": np.float64,
+    "frp_upstream_area": np.float64,
+    "similarity": np.float64,
     "err_frp": np.float64,
     "err_max": np.float64,
 }
@@ -362,14 +364,11 @@ def _sweep(bit, cells, child_start, offsets, on_cycle, eval_ids, coarse_area,
 
 
 def _result(coarse, table):
-    rows, cols = table["cell_row"], table["cell_col"]
-    grids = []
-    for column in ("max_similarity", "err_frp", "err_max"):
-        array = np.full(coarse.shape, np.nan, dtype=np.float32)
-        array[rows, cols] = table[column]
-        grids.append(Grid.create(array, GridType.FlowAcc, coarse.meta.transform,
-                                 crs=coarse.meta.crs, nodata=np.nan))
-    return grids[0], grids[1], grids[2], pd.DataFrame(table)
+    array = np.full(coarse.shape, np.nan, dtype=np.float32)
+    array[table["cell_row"], table["cell_col"]] = table["similarity"]
+    grid = Grid.create(array, GridType.FlowAcc, coarse.meta.transform,
+                       crs=coarse.meta.crs, nodata=np.nan)
+    return pd.DataFrame(table), grid
 
 
 def _empty_result(coarse):
@@ -389,13 +388,13 @@ def hwc(
     pour_col: int,
     *,
     upstream_area_threshold: float = 0.0,
-) -> tuple[Grid, Grid, Grid, pd.DataFrame]:
+) -> tuple[pd.DataFrame, Grid]:
     """Compare nested coarse watersheds to their fine-grid representatives.
 
-    The three grids contain squared Ochiai similarity, relative area error
-    for the selected representative, and relative area error for the highest
-    accumulation pixel. Outputs use the coarse grid's extent and have NaN
-    where no cell was evaluated. The table follows coarse upstream BFS order.
+    Return a per-cell table in coarse upstream BFS order and a squared
+    Ochiai similarity grid with the coarse extent and NaN for unevaluated cells.
+    The table records the maximum-accumulation pixel, selected representative,
+    their watershed areas, similarity, and relative area errors.
 
     ``pour_row`` and ``pour_col`` are zero-based coarse-grid indices. The
     nonnegative ``upstream_area_threshold`` is inclusive, in km² for a
@@ -487,13 +486,15 @@ def hwc(
     table = {
         "cell_row": cells[cids, 0].astype(np.int64),
         "cell_col": cells[cids, 1].astype(np.int64),
+        "max_pixel_row": rows[valid, 0],
+        "max_pixel_col": cols[valid, 0],
         "frp_row": rows[valid, chosen],
         "frp_col": cols[valid, chosen],
         "frp_rank": chosen + 1,
-        "coarse_watershed_area": coarse_areas,
-        "max_similarity": best_similarity[valid],
-        "frp_watershed_area": frp_areas,
-        "max_pixel_watershed_area": max_areas,
+        "coarse_upstream_area": coarse_areas,
+        "fine_max_upstream_area": max_areas,
+        "frp_upstream_area": frp_areas,
+        "similarity": best_similarity[valid],
         "err_frp": _relative_error(coarse_areas, frp_areas),
         "err_max": _relative_error(coarse_areas, max_areas),
     }
