@@ -32,12 +32,12 @@ def test_submodule_imports():
     assert callable(fdup.utils.accur_bins)
     assert callable(fdup.evals.compare_watersheds)
     assert callable(fdup.evals.compare_flowdir)
-    assert callable(fdup.evals.huac)
+    assert callable(fdup.evals.hwc)
     assert callable(fdup.evals.flowdir_windrose)
     assert callable(fdup.evals.windrose_emd)
     assert callable(fdup.plots.upscaled_map)
     assert callable(fdup.plots.accurs_plot)
-    assert callable(fdup.plots.huac_scatterplot)
+    assert callable(fdup.plots.hwc_scatterplot)
     assert callable(fdup.plots.windrose_plot)
 
 
@@ -49,3 +49,12 @@ def test_warmup_runs():
 def test_no_legacy_base():
     with pytest.raises(ModuleNotFoundError):
         importlib.import_module("fdup.base")
+
+
+def test_no_huac_api():
+    import fdup
+    assert not hasattr(fdup.evals, "huac")
+    assert not hasattr(fdup.plots, "huac_scatterplot")
+    for module in ("fdup.evals.huac", "fdup.plots.huac"):
+        with pytest.raises(ModuleNotFoundError):
+            importlib.import_module(module)

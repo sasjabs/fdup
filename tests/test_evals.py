@@ -11,10 +11,9 @@ from fdup.evals import (
     compare_flowdir,
     compare_watersheds,
     flowdir_windrose,
-    huac,
+    hwc,
     windrose_emd,
 )
-from fdup.evals.huac import _TABLE_COLUMNS
 from fdup.upscalers import DMM
 from fdup.utils import (
     d8,
@@ -112,31 +111,20 @@ def test_compare_watersheds(pipeline) -> None:
     )
 
 
-# ---------------------------------------------------------------------------
-# Step 4.7.10 — huac
-# ---------------------------------------------------------------------------
-
-
-def test_huac(pipeline) -> None:
+def test_hwc_pipeline(pipeline) -> None:
     p = pipeline
-    err_grid, df = huac(
-        p["fa_fine"],
-        p["fd_coarse"],
-        p["fa_coarse"],
-        pour_row=NC - 1,
-        pour_col=NC - 1,
+    table, similarity = hwc(
+        p["fd_fine"], p["fa_fine"], p["fd_coarse"], NC - 1, NC - 1,
     )
-
-    assert err_grid.shape == p["fd_coarse"].shape, (
-        f"error raster shape {err_grid.shape} must match coarse shape "
-        f"{p['fd_coarse'].shape}"
-    )
-    assert err_grid.meta.type == GridType.FlowAcc, (
-        f"error raster type must be FlowAcc, got {err_grid.meta.type}"
-    )
-    assert list(df.columns) == list(_TABLE_COLUMNS), (
-        f"DataFrame columns {list(df.columns)} != expected {list(_TABLE_COLUMNS)}"
-    )
+    score, _ = compare_watersheds(p["ws_fine"], p["ws_coarse_matched"])
+    assert similarity.array[-1, -1] == pytest.approx(score)
+    by_cell = table.set_index(["cell_row", "cell_col"])
+    assert by_cell.loc[(NC - 1, NC - 1), "err_frp"] == 0.0
+    assert by_cell.loc[(NC - 1, NC - 1), "err_max"] == 0.0
+    assert by_cell.loc[(1, 0), "err_frp"] == pytest.approx(3.0)
+    assert by_cell.loc[(1, 0), "err_max"] > by_cell.loc[(1, 0), "err_frp"]
+    assert tuple(table.loc[0, ["cell_row", "cell_col"]]) == (NC - 1, NC - 1)
+    assert tuple(table.loc[0, ["frp_row", "frp_col", "frp_rank"]]) == (N - 1, N - 1, 1)
 
 
 # ---------------------------------------------------------------------------
@@ -237,7 +225,7 @@ def test_compare_watersheds_shape_mismatch_raises(pipeline) -> None:
 
 
 def test_anisotropic_eval_roundtrip(pipeline) -> None:
-    """Upscale with k=(2, 4); check_aligned, compare_flowdir, and huac all run."""
+    """Upscale with k=(2, 4); check_aligned, compare_flowdir, and HWC all run."""
     from fdup._core.validation import check_aligned
 
     p = pipeline
@@ -249,15 +237,12 @@ def test_anisotropic_eval_roundtrip(pipeline) -> None:
     assert fd_coarse.shape == (N // ky, N // kx)
 
     nc_r, nc_c = fd_coarse.shape
-    err_grid, df = huac(
-        p["fa_fine"],
-        fd_coarse,
-        fa_coarse,
-        pour_row=nc_r - 1,
-        pour_col=nc_c - 1,
+    table, similarity = hwc(
+        p["fd_fine"], p["fa_fine"], fd_coarse,
+        pour_row=nc_r - 1, pour_col=nc_c - 1,
     )
-    assert err_grid.shape == fd_coarse.shape
-    assert list(df.columns) == list(_TABLE_COLUMNS)
+    assert similarity.shape == fd_coarse.shape
+    assert not table.empty
 
     scores = compare_flowdir(p["fd_fine"], fd_coarse, p["seeds"], shuffle=False)
     assert scores.dtype == np.float32

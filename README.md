@@ -118,11 +118,30 @@ See `examples/api_demo.py` for a fully self-contained pipeline that runs on a sy
 | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
 | `compare_watersheds(mask1, mask2)`                                                                  | Squared Ochiai overlap index + intersection mask.                                                             |
 | `compare_flowdir(flowdir_fine, flowdir_coarse, seeds, *, alpha, shuffle, strict_upstream, cascade)` | Per-seed flow-direction accuracy scores. Based on T. Samsonov's [fdcomp](https://github.com/tsamsonov/fdcomp) |
-| `huac(flowacc_fine, flowdir_coarse, flowacc_coarse, x, y, radius, *, upstream_area_threshold)`      | Hiearchical upstream-area comparison: returns an error raster and a DataFrame.                                |
+| `hwc(flowdir_fine, flowacc_fine, flowdir_coarse, pour_row, pour_col, *, upstream_area_threshold)` | Hierarchical watershed comparison returning a DataFrame and a coarse-aligned similarity grid. |
 | `flowdir_windrose(flowdir, mask)`                                                                   | Direction-frequency windrose for a flow direction grid.                                                       |
 | `windrose_emd(wr1, wr2)`                                                                            | Earth Mover's Distance between two windroses.                                                                 |
 
+With aligned fine and coarse grids, compare nested watersheds upstream of a coarse pour cell.
+HWC selects the highest-scoring fine watershed among each cell's valid outflowing perimeter pixels and its maximum-accumulation pixel.
 
+```python
+from fdup.evals import hwc
+
+table, similarity_grid = hwc(
+    fd_fine, fa_fine, fd_coarse, pour_row=12, pour_col=8,
+)
+```
+
+The table columns, in order, are `cell_row`, `cell_col`, `max_pixel_row`,
+`max_pixel_col`, `frp_row`, `frp_col`, `frp_rank`, `coarse_upstream_area`,
+`fine_max_upstream_area`, `frp_upstream_area`, `similarity`, `err_frp`, and
+`err_max`. The maximum pixel and its watershed area refer to the valid fine
+pixel with the highest accumulation in the coarse cell. `similarity` is the
+final representative pixel's squared Ochiai score. Each relative error is
+(coarse area − corresponding fine area) / corresponding fine area. The
+similarity grid is float32, aligned to the coarse grid, and has NaN for
+unevaluated cells.
 
 
 ### `fdup.plots`
@@ -132,7 +151,7 @@ See `examples/api_demo.py` for a fully self-contained pipeline that runs on a sy
 | -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `upscaled_map(upscaled_watershed, *, upscaled_network, reference_watershed, crs, basemap_provider, ...)` | Map of an upscaled watershed (fill), optional stream network, and optional reference outline, on an EPSG:3857 basemap. `basemap_provider=None` skips tiles.                                    |
 | `accurs_plot(accurs, bins, *, colors, legend_labels, ...)`                                               | Cumulative weighted-accuracy curves. X axis is log10. Default y label is "Weighted accuracy score".                                                                                            |
-| `huac_scatterplot(huac_table, *, color, point_size, stats, ...)`                                         | Log-log scatter of coarse vs fine upstream area from a HUAC table (`coarse_upstream_area`, `fine_max_upstream_area`, `relative_upstream_area_error`). Optional log10 OLS fit with R² and log10 RMSEs from the fit and the 1:1 line. |
+| `hwc_scatterplot(hwc_table, *, color, point_size, stats, ...)`                                         | Scatter of coarse upstream area (log10 x-axis) against similarity (linear y-axis, 0–1). A colormap encodes `err_max` with zero at the center. Optional stats show HSS. |
 | `windrose_plot(windrose, *, add_ref, add_custom_ref, ...)`                                               | Polar bars of 8-bin flow-direction distributions in `COMPASS_ORDER` (E, SE, S, SW, W, NW, N, NE).                                                                                              |
 
 ```python
@@ -149,7 +168,7 @@ fdup.plots.upscaled_map(
 
 fdup.plots.accurs_plot(accurs, bins, output="accurs_plot.png")
 
-fdup.plots.huac_scatterplot(huac_table, output="huac_scatterplot.png")
+fdup.plots.hwc_scatterplot(table, stats=True, output="hwc_scatterplot.png")
 
 # distribution is the second return value of fdup.evals.flowdir_windrose
 fdup.plots.windrose_plot(
@@ -159,7 +178,8 @@ fdup.plots.windrose_plot(
 )
 ```
 
-
+The hierarchical similarity score (HSS) is the mean of the plotted cell
+similarities weighted by their coarse upstream areas.
 
 
 ### Top-level names
@@ -288,12 +308,16 @@ fdup compare-watersheds --mask1 ws1.tif --mask2 ws2.tif
 fdup compare-flowdir --flowdir-fine fd_fine.tif --flowdir-coarse fd_coarse.tif \
      --seeds seeds.npz -o scores.npy
 
-# HUAC upstream-area error
-fdup huac --flowacc-fine fa_fine.tif --flowdir-coarse fd_coarse.tif \
-     --flowacc-coarse fa_coarse.tif --x -80.05 --y 35.05 --radius 5000 \
-     --o-raster huac_errors.tif --o-csv huac_errors.csv
-
+# HWC nested watershed overlap and area errors
+fdup hwc --flowdir-fine fd_fine.tif --flowacc-fine fa_fine.tif \
+     --flowdir-coarse fd_coarse.tif --x -80.05 --y 35.05 \
+     --o-similarity similarity.tif --o-csv hwc.csv
 ```
+
+`fdup hwc` uses the coarse cell containing `--x` and `--y` by default.
+Supply `--radius` in CRS units to snap to the highest coarse accumulation within
+that distance. HWC computes coarse accumulation for snapping when
+`--flowacc-coarse` is omitted. Both `--o-csv` and `--o-similarity` are required.
 
 ---
 

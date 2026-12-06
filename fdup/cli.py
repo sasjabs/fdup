@@ -9,21 +9,23 @@ Usage examples::
     fdup d8    --dem dem.tif -o flowdir.tif
     fdup flowacc --flowdir flowdir.tif -o flowacc.tif
     fdup watershed --flowdir flowdir.tif --x 10.5 --y 48.2 --radius 0.1 -o mask.tif
-    fdup huac --flowacc-fine fa_fine.tif --flowdir-coarse fd_coarse.tif \\
-              --flowacc-coarse fa_coarse.tif --x 10.5 --y 48.2 --radius 0.1 \\
-              -o-raster err.tif -o-csv err.csv
+    fdup hwc --flowdir-fine fd_fine.tif --flowacc-fine fa_fine.tif \\
+             --flowdir-coarse fd_coarse.tif --x 10.5 --y 48.2 \\
+             --o-similarity similarity.tif --o-csv hwc.csv
     fdup compare-watersheds --mask1 ws1.tif --mask2 ws2.tif
     fdup compare-flowdir --flowdir-fine fd_fine.tif --flowdir-coarse fd_coarse.tif \\
                          --seeds seeds.npz -o scores.npy
 """
 
 import argparse
+import math
 import sys
 from pathlib import Path
 
 import numpy as np
 
 from fdup._core.types import GridType
+from fdup._core.validation import check_crs_match, check_shape_match, check_transform_match
 from fdup._core.warmup import warmup
 from fdup import io as fdup_io
 from fdup import upscalers, utils, evals
@@ -101,27 +103,38 @@ def _run_watershed(args):
     fdup_io.write(mask, args.output, overwrite=True)
 
 
-def _run_huac(args):
+def _run_hwc(args):
     warmup()
+    fd_fine = fdup_io.read(args.flowdir_fine, grid_type=GridType.FlowDir)
     fa_fine = fdup_io.read(args.flowacc_fine, grid_type=GridType.FlowAcc)
     fd_coarse = fdup_io.read(args.flowdir_coarse, grid_type=GridType.FlowDir)
-    fa_coarse = fdup_io.read(args.flowacc_coarse, grid_type=GridType.FlowAcc)
 
-    pour_row, pour_col = utils.snap_pour_cell(
-        fa_coarse, x=args.x, y=args.y, radius=args.radius
-    )
+    if args.radius is None:
+        col_f, row_f = ~fd_coarse.meta.transform * (args.x, args.y)
+        pour_row, pour_col = math.floor(row_f), math.floor(col_f)
+    else:
+        if args.flowacc_coarse is None:
+            fa_coarse = utils.flow_accumulation(fd_coarse)
+        else:
+            fa_coarse = fdup_io.read(args.flowacc_coarse, grid_type=GridType.FlowAcc)
+            check_shape_match(fd_coarse, fa_coarse)
+            check_transform_match(fd_coarse, fa_coarse)
+            check_crs_match(fd_coarse, fa_coarse)
+        pour_row, pour_col = utils.snap_pour_cell(
+            fa_coarse, x=args.x, y=args.y, radius=args.radius
+        )
 
-    err_grid, df = evals.huac(
+    table, similarity = evals.hwc(
+        fd_fine,
         fa_fine,
         fd_coarse,
-        fa_coarse,
         pour_row=pour_row,
         pour_col=pour_col,
         upstream_area_threshold=args.upstream_area_threshold,
     )
 
-    fdup_io.write(err_grid, args.o_raster, overwrite=True)
-    df.to_csv(args.o_csv, index=False)
+    fdup_io.write(similarity, args.o_similarity, overwrite=True)
+    table.to_csv(args.o_csv, index=False)
 
 
 def _run_compare_watersheds(args):
@@ -444,48 +457,39 @@ def main(argv=None):
     p_ws.set_defaults(func=_run_watershed)
 
     # ------------------------------------------------------------------
-    # huac
+    # hwc
     # ------------------------------------------------------------------
-    p_huac = subparsers.add_parser(
-        "huac", help="Hierarchical Upstream Area Comparison (HUAC)"
+    p_hwc = subparsers.add_parser(
+        "hwc", help="Hierarchical Watershed Comparison (HWC)"
     )
-    p_huac.add_argument(
-        "--flowacc-fine", required=True, dest="flowacc_fine",
-        help="Fine-resolution flow accumulation raster"
+    p_hwc.add_argument(
+        "--flowdir-fine", required=True, help="Fine-resolution flow direction raster"
     )
-    p_huac.add_argument(
-        "--flowdir-coarse", required=True, dest="flowdir_coarse",
-        help="Coarse-resolution flow direction raster"
+    p_hwc.add_argument(
+        "--flowacc-fine", required=True, help="Fine-resolution flow accumulation raster"
     )
-    p_huac.add_argument(
-        "--flowacc-coarse", required=True, dest="flowacc_coarse",
-        help="Coarse-resolution flow accumulation raster"
+    p_hwc.add_argument(
+        "--flowdir-coarse", required=True, help="Coarse-resolution flow direction raster"
     )
-    p_huac.add_argument("--x", type=float, required=True, help="Pour point X coordinate (CRS units)")
-    p_huac.add_argument("--y", type=float, required=True, help="Pour point Y coordinate (CRS units)")
-    p_huac.add_argument(
-        "--radius",
-        type=float,
-        required=True,
-        help="Snap radius in CRS units for pour point snapping",
+    p_hwc.add_argument("--x", type=float, required=True, help="Pour point X coordinate (CRS units)")
+    p_hwc.add_argument("--y", type=float, required=True, help="Pour point Y coordinate (CRS units)")
+    p_hwc.add_argument(
+        "--radius", type=float, help="Snap radius in CRS units (degrees for EPSG:4326)"
     )
-    p_huac.add_argument(
-        "-o-raster", "--o-raster", required=True, dest="o_raster",
-        help="Output error raster path (GeoTIFF)"
+    p_hwc.add_argument(
+        "--flowacc-coarse",
+        help="Coarse-resolution flow accumulation raster for snapping with --radius "
+             "(computed when omitted)",
     )
-    p_huac.add_argument(
-        "-o-csv", "--o-csv", required=True, dest="o_csv",
-        help="Output per-cell DataFrame CSV path"
+    p_hwc.add_argument(
+        "--upstream-area-threshold", type=float, default=0.0,
+        help="Minimum coarse watershed area (default: 0.0)",
     )
-    p_huac.add_argument(
-        "--upstream-area-threshold",
-        type=float,
-        default=0.0,
-        dest="upstream_area_threshold",
-        help="Coarse cells below this accumulation value are skipped in the "
-             "error raster but traversal continues through them (default: 0.0)",
+    p_hwc.add_argument(
+        "--o-similarity", required=True, help="Output similarity raster path (GeoTIFF)"
     )
-    p_huac.set_defaults(func=_run_huac)
+    p_hwc.add_argument("--o-csv", required=True, help="Output per-cell table path (CSV)")
+    p_hwc.set_defaults(func=_run_hwc)
 
     # ------------------------------------------------------------------
     # compare-watersheds

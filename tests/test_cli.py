@@ -9,6 +9,7 @@ from affine import Affine
 from fdup._core.types import Grid, GridType
 from fdup.cli import main
 from fdup import io as fdup_io
+from fdup.evals import hwc
 from fdup.upscalers import DMM
 from fdup.utils import (
     d8,
@@ -254,31 +255,42 @@ def test_cli_watershed_snap(rasters, tmp_path):
     assert g.shape == (N, N)
 
 
-# ---------------------------------------------------------------------------
-# huac
-# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("mode", ["direct", "snap-derived", "snap-supplied"])
+def test_cli_hwc(rasters, tmp_path, mode):
+    output = tmp_path / "similarity.tif"
+    csv = tmp_path / "hwc.csv"
+    x = COARSE_X if mode == "direct" else COARSE_X - 4.0
+    argv = [
+        "hwc",
+        "--flowdir-fine", rasters["fd_fine"],
+        "--flowacc-fine", rasters["fa_fine"],
+        "--flowdir-coarse", rasters["fd_coarse"],
+        "--x", str(x),
+        "--y", str(COARSE_Y),
+        "--upstream-area-threshold", "1.0",
+        "--o-csv", str(csv),
+    ]
+    argv.extend(["--o-similarity", str(output)])
+    if mode.startswith("snap"):
+        argv.extend(["--radius", "4.5"])
+    if mode == "snap-supplied":
+        argv.extend(["--flowacc-coarse", rasters["fa_coarse"]])
+    _run(argv)
 
-
-def test_cli_huac(rasters, tmp_path):
-    o_raster = tmp_path / "err.tif"
-    o_csv = tmp_path / "err.csv"
-    _run([
-        "huac",
-        "--flowacc-fine",    rasters["fa_fine"],
-        "--flowdir-coarse",  rasters["fd_coarse"],
-        "--flowacc-coarse",  rasters["fa_coarse"],
-        "--x",               str(COARSE_X),
-        "--y",               str(COARSE_Y),
-        "--radius",          "5.0",
-        "-o-raster",         str(o_raster),
-        "-o-csv",            str(o_csv),
-    ])
-    assert o_raster.exists()
-    assert o_csv.exists()
-    g = fdup_io.read(str(o_raster), grid_type=GridType.FlowAcc)
-    assert g.shape == (NC, NC)
-    df = pd.read_csv(str(o_csv))
-    assert len(df.columns) > 0
+    fine = fdup_io.read(rasters["fd_fine"], grid_type=GridType.FlowDir)
+    accumulation = fdup_io.read(rasters["fa_fine"], grid_type=GridType.FlowAcc)
+    coarse = fdup_io.read(rasters["fd_coarse"], grid_type=GridType.FlowDir)
+    table, sim = hwc(
+        fine, accumulation, coarse, NC - 1, NC - 1,
+        upstream_area_threshold=1.0,
+    )
+    actual = fdup_io.read(str(output), grid_type=GridType.FlowAcc)
+    assert actual.array.dtype == np.float32
+    assert np.isnan(actual.meta.nodata)
+    assert actual.meta.transform == coarse.meta.transform
+    assert actual.meta.crs == coarse.meta.crs
+    np.testing.assert_array_equal(actual.array, sim.array)
+    pd.testing.assert_frame_equal(pd.read_csv(csv), table, atol=1e-10, rtol=1e-10)
 
 
 # ---------------------------------------------------------------------------

@@ -16,7 +16,7 @@ def warmup() -> None:
     from fdup.utils.strahler import _warmup as _strahler_warmup
     from fdup.utils.vectorization import _warmup as _vectorization_warmup
     from fdup.evals.fdcomp import _warmup as _fdcomp_warmup
-    from fdup.evals.huac import _warmup as _huac_warmup
+    from fdup.evals.hwc import _warmup as _hwc_warmup
     from fdup.evals.wscomp import _warmup as _wscomp_warmup
     from fdup.evals.windrose import _warmup as _windrose_warmup
 
@@ -28,7 +28,7 @@ def warmup() -> None:
         _pour_warmup(dtype)
         _tree_warmup(dtype)
         _fdcomp_warmup(dtype)
-        _huac_warmup(dtype)
+        _hwc_warmup(dtype)
 
     _d8_warmup(None)            # DEM-dtype parametric; full matrix compiled internally
     _watershed_warmup(None)     # BFS kernel is dtype-agnostic
