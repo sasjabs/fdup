@@ -172,7 +172,7 @@ def _run_compare_flowdir(args):
         seeds,
         shuffle=not args.no_shuffle,
         alpha=args.alpha,
-        strict_upstream=args.strict_upstream,
+        strict_downstream=args.strict_downstream,
         cascade=args.cascade,
     )
     np.save(args.output, scores)
@@ -534,12 +534,12 @@ def main(argv=None):
         help="Disable randomised seed processing order"
     )
     p_cfd.add_argument(
-        "--strict-upstream", action="store_true", default=False, dest="strict_upstream",
-        help="Treat coarse cells landing upstream as incorrect"
+        "--strict-downstream", "--strict-upstream", action="store_true",
+        help="Require coarse traces to first rejoin the path downstream"
     )
     p_cfd.add_argument(
         "--cascade", action="store_true", default=False,
-        help="Propagate correctness in upstream order (implies --strict-upstream)"
+        help="Require each coarse trace to reach a correct downstream cell (implies --strict-downstream)"
     )
     p_cfd.set_defaults(func=_run_compare_flowdir)
 

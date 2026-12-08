@@ -68,7 +68,7 @@ For each segment, trace the fine arrows from headwater toward mouth and record t
 From every visit except the last, follow the **coarse** arrows until they first meet a cell on the reference path again. The route can take several steps through cells away from the path. A terminal cell, missing direction, grid exit, or a route that never reconnects gives no credit. The scoring options determine which reconnections count.
 
 - **Default.** A first return to a different position on the segment earns credit, even if it is upstream. A jump over intermediate river cells can earn full credit for its starting position. Each intermediate position still has its own test.
-- **Strict downstream ordering** (`strict_upstream`). The first return must be to a position farther along the fine path toward the mouth. A first return solely upstream fails at that point.
+- **Strict downstream ordering** (`strict_downstream`). The first return must be to a position farther along the fine path toward the mouth. A first return solely upstream fails at that point.
 - **Cascading correctness** (`cascade`). Downstream ordering also applies. A return earns credit only if the downstream position it reaches also has a successful connection onward, through to the final position. A downstream break can therefore remove credit far upstream.
 - **Detour penalty** (`alpha`). For an accepted return through *s* off-path coarse cells, the starting position receives weight `1 / (1 + alpha × s)`. The default of zero gives an accepted detour full weight. A positive value discounts a longer detour more heavily. This counts cells off the path, without measuring their physical distance from the channel.
 

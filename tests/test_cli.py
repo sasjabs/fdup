@@ -341,6 +341,7 @@ def test_cli_compare_flowdir(rasters, tmp_path):
         "--seeds",          rasters["seeds"],
         "-o",               str(out),
         "--no-shuffle",
+        "--strict-downstream",
     ])
     assert out.exists()
     scores = np.load(str(out))

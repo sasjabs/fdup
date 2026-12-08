@@ -3,7 +3,7 @@
 Public API
 ----------
 compare_flowdir(flowdir_fine, flowdir_coarse, seeds, *, shuffle, alpha,
-                strict_upstream, cascade) -> np.ndarray
+                strict_downstream, cascade) -> np.ndarray
     Port of ``d8comp`` from the raw ``fdcompv2.py`` script, adapted for
     ``Grid``-based inputs.  Returns a float32 array of per-seed accuracy
     scores in [0, 1].
@@ -58,7 +58,7 @@ def _d8comp(
     off_c,
     shuffle=True,
     alpha=0.0,
-    strict_upstream=False,
+    strict_downstream=False,
     cascade=False,
 ):
     """Parallel per-seed flow direction accuracy scoring.
@@ -88,13 +88,12 @@ def _d8comp(
     alpha : float
         Harmonic decay coefficient for off-path deviation penalty.
         ``weight = 1 / (1 + steps_off_path * alpha)``; 0 disables the penalty.
-    strict_upstream : bool
-        When True a coarse cell whose dir2 trace lands upstream of the current
-        cell is treated as incorrect rather than correct.
+    strict_downstream : bool
+        When True, the coarse trace must first rejoin the path downstream of
+        the current position to count as correct.
     cascade : bool
-        When True correctness is propagated in upstream order; a cell is
-        correct only if it traces to a downstream path cell that is itself
-        correct.  Forces strict-upstream semantics internally.
+        When True, a cell is correct only if it traces to a downstream path
+        cell that is itself correct. Implies ``strict_downstream``.
 
     Returns
     -------
@@ -125,7 +124,7 @@ def _d8comp(
     nseeds = int64(seeds_geom.shape[0])
     res = np.zeros(nseeds, dtype=np.float32)
 
-    use_strict = strict_upstream or cascade
+    use_strict = strict_downstream or cascade
 
     perm = np.arange(nseeds, dtype=np.uint32)
     if shuffle:
@@ -303,7 +302,7 @@ def compare_flowdir(
     *,
     shuffle: bool = True,
     alpha: float = 0.0,
-    strict_upstream: bool = False,
+    strict_downstream: bool = False,
     cascade: bool = False,
 ) -> np.ndarray:
     """Compare two D8 flow direction grids using per-seed river accuracy.
@@ -335,12 +334,12 @@ def compare_flowdir(
         Harmonic decay coefficient for off-path deviation penalty.
         ``weight = 1 / (1 + steps_off_path * alpha)``; 0 (default) disables
         the penalty, reproducing the original binary scoring.
-    strict_upstream :
-        When True, a coarse cell whose dir2 trace lands on a path cell that
-        is upstream of the current position is counted as incorrect.
+    strict_downstream :
+        When True, the coarse trace must first rejoin the path downstream of
+        the current position to count as correct.
     cascade :
-        When True correctness is propagated upstream-to-downstream; forces
-        strict-upstream semantics internally.
+        When True, a cell is correct only if it traces to a downstream path
+        cell that is itself correct. Implies ``strict_downstream``.
 
     Returns
     -------
@@ -394,7 +393,7 @@ def compare_flowdir(
         int64(off_c),
         shuffle,
         alpha,
-        strict_upstream,
+        strict_downstream,
         cascade,
     )
 
